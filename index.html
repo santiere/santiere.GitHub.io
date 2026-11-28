@@ -1129,6 +1129,17 @@ function stageBtn(s, cls) {
   if (st === 'off') return `<button class="btn" data-act="setActive" data-id="${s.id}" data-v="0">Finalizat · redeschide</button>`;
   return `<button class="btn ${cls || 'amber'}" data-act="visit" data-id="${s.id}">${acNew(s) ? 'Fotografiază șantierul' : 'Actualizează șantier'}</button>`;
 }
+// 28.11.2026 (Ionuț): a site already updated in this cycle can have its stage corrected (operators too) — the same visit,
+// the same day and the same photos; only the stage changes, on the site, in the visit, on the other phones and on the website
+function fixStBlock(s) {
+  if (!s || s.sters || s.inactiv || status(s) !== 'wait' || !s.ultima || s.ultima === FORCED) return '';
+  if (S.fixSt !== s.id) return `<div class="btns" style="margin-top:8px"><button class="btn ghost" data-act="fixStOpen" data-id="${s.id}">✎ Corectează stadiul</button></div>`;
+  const e = stOf(s), d = s.stD || lastUpd(s);
+  return `<div class="qc-stg-w fixst" style="margin-top:10px"><div class="qc-stg-h">Corectează stadiul${d ? ' din ' + roDate(d) : ''} <span>· atinge stadiul corect</span></div>
+  <div class="qc-stg" role="group" aria-label="Stadiul corect">${stgOf(felOf(s)).map((n, i) => `<button type="button" class="qc-stg-b${e.st === i + 1 ? ' on' : ''}${i === 6 ? ' fin' : ''}" data-act="fixSt" data-id="${s.id}" data-st="${i + 1}" aria-pressed="${e.st === i + 1}">${n}</button>`).join('')}</div>
+  <div class="qc-fin-note" style="margin-top:6px">Pozele rămân aceleași. „Finalizat” scoate șantierul din ciclu.</div>
+  <div class="btns" style="margin-top:8px"><button class="btn ghost sm" data-act="fixStOpen" data-id="${s.id}">Renunță</button></div></div>`;
+}
 function stateSeg(s) {
   const st = status(s);
   const opt = (k, label, sub) => `<button class="state-opt ${k}${st === k ? ' on' : ''}" data-act="setState" data-id="${s.id}" data-v="${k}" aria-pressed="${st === k}"><b>${label}</b><span>${sub}</span></button>`;
@@ -1698,6 +1709,7 @@ function viewSite() {
   <div class="btns" style="margin-top:12px">
     ${stageBtn(s)}
   </div>
+  ${fixStBlock(s)}
   <div class="btns" style="margin-top:8px">
     <button class="btn primary" data-act="navTo" data-id="${s.id}">▶ Navighează</button>
     <button class="btn ${inRoute ? 'amber' : ''}" data-act="toggleStop" data-id="${s.id}">${inRoute ? '✓ În traseu' : 'Adaugă la traseu'}</button>
@@ -2343,6 +2355,25 @@ document.addEventListener('click', async (e) => {
       await patchSite(id, { inactiv: true, finBy: (window.PWA_me && window.PWA_me.name) || '', finT: Date.now() });
       if (!(S.navOn && routeVisited(id))) { S.route.stops = S.route.stops.filter(x => x !== id); saveRouteSoon(); }
       toast('Marcat: Finalizat', 6000, () => patchSite(id, { inactiv: false, finBy: '' }));
+      break;
+    }
+    case 'fixStOpen': S.fixSt = S.fixSt === id ? null : id; refresh(); break;
+    case 'fixSt': {
+      const s0 = S.sites.get(id), n = +t.dataset.st; if (!s0 || !n || status(s0) !== 'wait') break;
+      const d = s0.stD || lastUpd(s0) || today(), old = stOf(s0).st;
+      if (n === old) { S.fixSt = null; refresh(); break; }
+      const prev = { st: s0.st || 0, stD: s0.stD || '', stV: s0.stV || 0, ultima: s0.ultima, inactiv: !!s0.inactiv, finBy: s0.finBy || '' };
+      const patch = Object.assign({ st: n, stD: d, stV: 3, ultima: s0.ultima }, n === 7 ? { inactiv: true, finBy: (window.PWA_me && window.PWA_me.name) || '', finT: Date.now() } : {});
+      S.fixSt = null;
+      try { await patchSite(id, patch); } catch (err) { break; }
+      // the visit of that day says the corrected stage too (history on the card, the other phones)
+      try {
+        const vis = S.visitsFor === id ? S.visits : null; let vid = null, vt = -1;
+        if (vis) for (const [k, v] of Object.entries(vis)) if (v && v.d === d && (v.t || 0) > vt) { vid = k; vt = v.t || 0; }
+        if (vid) { await db.doc('vizite/' + id).update({ v: { [vid]: { st: n } } }); S.visits[vid] = Object.assign({}, S.visits[vid], { st: n }); refresh(); }
+      } catch (err) {}
+      if (n === 7 && !(S.navOn && routeVisited(id))) { S.route.stops = S.route.stops.filter(x => x !== id); saveRouteSoon(); }
+      toast('Stadiu corectat: ' + stgName(n, s0), 6000, () => patchSite(id, prev));
       break;
     }
     case 'setState': {
